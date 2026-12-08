@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zendesk Organization Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+textarea.small{min-height:110px}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>Zendesk Organization Doctor</h1><p>Audit a Zendesk organizations CSV export for dead, idle, duplicated, undomained, and unmapped organizations.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the Zendesk organizations export CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste a Zendesk organizations export CSV here, or load the sample."></textarea>
+<label for="users-file">Users CSV file <span class="hint">(--users-file, optional)</span></label>
+<input type="file" id="users-file" accept=".csv,text/csv">
+<label for="users-input">Or paste the users CSV <span class="hint">(user id, email, org id; leave empty to skip the user checks)</span></label>
+<textarea id="users-input" class="small" spellcheck="false" placeholder="user_id,email,org_id"></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-idle">Idle days <span class="hint">(--idle-days)</span></label><input type="number" id="opt-idle" step="1" value="180"></div>
+<div><label for="opt-stale">Stale days <span class="hint">(--stale-days)</span></label><input type="number" id="opt-stale" step="1" value="365"></div>
+<div><label for="opt-asof">As of date <span class="hint">(--as-of, blank means now)</span></label><input type="text" id="opt-asof" value="2026-12-06" placeholder="2026-12-06"></div>
+<div><label for="opt-format">Output <span class="hint">(--json)</span></label><select id="opt-format"><option value="text">Text</option><option value="json">JSON</option></select></div>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/zendesk-organization-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of zendesk_organization_doctor.py. No DOM access in this
+// block. Counts the Python CLI keeps as arbitrary precision ints are BigInts
+// here, and timestamps are {micro, y, mo, d, h, mi}: BigInt microseconds
+// since the epoch (the UTC instant) plus the wall-clock fields as written,
+// which is what strftime in the CLI reports.
+var PY_WS_CLASS = "\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+var PY_STRIP_RE = new RegExp("^[" + PY_WS_CLASS + "]+|[" + PY_WS_CLASS + "]+$", "g");
+function pyStrip(s) { return String(s).replace(PY_STRIP_RE, ""); }
+function cpLen(s) { return Array.from(String(s)).length; }
+function padRightCp(s, w) {
+  s = String(s);
+  var n = cpLen(s);
+  while (n < w) { s += " "; n++; }
+  return s;
+}
+function padLeftCp(s, w) {
+  s = String(s);
+  var n = cpLen(s);
+  while (n < w) { s = " " + s; n++; }
+  return s;
+}
+function truncCp(s, n) { return Array.from(String(s)).slice(0, n).join(""); }
+function cmpPyStr(a, b) {
+  var aa = Array.from(String(a)), bb = Array.from(String(b));
+  var n = Math.min(aa.length, bb.length);
+  for (var i = 0; i < n; i++) {
+    var ca = aa[i].codePointAt(0), cb = bb[i].codePointAt(0);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+  }
+  if (aa.length === bb.length) return 0;
+  return aa.length < bb.length ? -1 : 1;
+}
+var NON_PRINTABLE_RE = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Zs}]/u;
+function pyIsPrintable(ch, cp) {
+  if (cp === 0x20) return true;
+  return !NON_PRINTABLE_RE.test(ch);
+}
+function hexPad(cp, w) {
+  var h = cp.toString(16);
+  while (h.length < w) h = "0" + h;
+  return h;
+}
+function pyRepr(s) {
+  // Mirrors CPython repr() of a str.
+  s = String(s);
+  var quote = "'";
+  if (s.indexOf("'") >= 0 && s.indexOf('"') < 0) quote = '"';
+  var out = quote;
+  for (const ch of s) {
+    var cp = ch.codePointAt(0);
+    if (ch === quote || ch === "\\") out += "\\" + ch;
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (pyIsPrintable(ch, cp)) out += ch;
+    else if (cp < 0x100) out += "\\x" + hexPad(cp, 2);
+    else if (cp < 0x10000) out += "\\u" + hexPad(cp, 4);
+    else out += "\\U" + hexPad(cp, 8);
+  }
+  return out + quote;
+}
+// CSV parsing with CPython csv module semantics (lenient quoting, CR, LF or
+// CRLF row endings, quotes only special at the start of a field). A line
+// with no characters at all yields a zero-field row, like the csv module.
+function parseCsvRows(text) {
+  text = String(text).replace(/^\uFEFF/, "");
+  var rows = [], row = [], field = "";
+  var state = 0; // 0 = start of field, 1 = in field, 2 = in quoted field, 3 = quote seen in quoted field
+  var skipLF = false, touched = false;
+  function endField() { row.push(field); field = ""; }
+  function endRow() {
+    if (!touched && row.length === 0 && field === "") rows.push([]);
+    else { endField(); rows.push(row); }
+    row = []; touched = false;
+  }
+  for (var i = 0; i < text.length; i++) {
+    var ch = text[i];
+    if (skipLF) { skipLF = false; if (ch === "\n") continue; }
+    if (state === 2) {
+      if (ch === '"') state = 3;
+      else field += ch;
+      continue;
+    }
+    if (state === 3) {
+      if (ch === '"') { field += '"'; state = 2; continue; }
+      state = 1;
+    }
+    if (ch === ",") { endField(); state = 0; touched = true; continue; }
+    if (ch === "\r" || ch === "\n") {
+      endRow(); state = 0;
+      if (ch === "\r") skipLF = true;
+      continue;
+    }
+    if (state === 0 && ch === '"') { state = 2; touched = true; continue; }
+    field += ch; state = 1; touched = true;
+  }
+  if (state !== 0 || row.length > 0 || field !== "") endRow();
+  return rows;
+}
+function isLeap(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; }
+var MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+function validDate(y, mo, d) {
+  if (y < 1 || y > 9999 || mo < 1 || mo > 12 || d < 1) return false;
+  var dim = MONTH_DAYS[mo - 1] + (mo === 2 && isLeap(y) ? 1 : 0);
+  return d <= dim;
+}
+function daysFromCivil(y, m, d) {
+  var yy = m <= 2 ? y - 1 : y;
+  var era = Math.floor(yy / 400);
+  var yoe = yy - era * 400;
+  var mp = (m + 9) % 12;
+  var doy = Math.floor((153 * mp + 2) / 5) + d - 1;
+  var doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+function civilFromDays(z) {
+  z += 719468;
+  var era = Math.floor(z / 146097);
+  var doe = z - era * 146097;
+  var yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  var y = yoe + era * 400;
+  var doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  var mp = Math.floor((5 * doy + 2) / 153);
+  var d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  var mo = mp < 10 ? mp + 3 : mp - 9;
+  return { y: mo <= 2 ? y + 1 : y, mo: mo, d: d };
+}
+function isoWeek1Monday(y) {
+  var jan4 = daysFromCivil(y, 1, 4);
+  var dow = (((jan4 + 3) % 7) + 7) % 7; // Monday = 0; epoch day 0 was a Thursday
+  return jan4 - dow;
+}
+function isoWeeksInYear(y) {
+  var jan1 = daysFromCivil(y, 1, 1);
+  var dow = (((jan1 + 3) % 7) + 7) % 7;
+  return (dow === 3 || (dow === 2 && isLeap(y))) ? 53 : 52;
+}
+function makeTs(y, mo, d, h, mi, s, micro, offsetSec) {
+  var epochSec = daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s - (offsetSec || 0);
+  return { micro: BigInt(epochSec) * 1000000n + BigInt(micro), y: y, mo: mo, d: d, h: h, mi: mi };
+}
+function floorDivBig(a, b) {
+  var q = a / b;
+  if (a % b !== 0n && a < 0n) q -= 1n;
+  return q;
+}
+function daysBetween(asOf, ts) {
+  // (as_of - ts).days: timedelta days, floored.
+  return Number(floorDivBig(asOf.micro - ts.micro, 86400000000n));
+}
+function nowTs() {
+  var micro = BigInt(Date.now()) * 1000n;
+  var totalSec = floorDivBig(micro, 1000000n);
+  var days = floorDivBig(totalSec, 86400n);
+  var rem = totalSec - days * 86400n;
+  var c = civilFromDays(Number(days));
+  return { micro: micro, y: c.y, mo: c.mo, d: c.d, h: Number(rem / 3600n), mi: Number((rem % 3600n) / 60n) };
+}
+function p2(n) { return (n < 10 ? "0" : "") + n; }
+function fmtDate(ts) { return ts.y + "-" + p2(ts.mo) + "-" + p2(ts.d); }
+function fmtDateTime(ts) { return fmtDate(ts) + " " + p2(ts.h) + ":" + p2(ts.mi); }
+function parseIsoOffset(off) {
+  if (off === "") return 0;
+  var om = /^([+-])(\d{2})(?::?(\d{2}))?(?::?(\d{2}))?$/.exec(off);
+  if (!om) return null;
+  var oh = +om[2], omi = om[3] === undefined ? 0 : +om[3], osec = om[4] === undefined ? 0 : +om[4];
+  if (oh > 23 || omi > 59 || osec > 59) return null;
+  return (om[1] === "-" ? -1 : 1) * (oh * 3600 + omi * 60 + osec);
+}
+function parseIsoTime(t) {
+  var m = /^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?(?:[.,](\d+))?(.*)$/.exec(t);
+  if (!m) return null;
+  var h = +m[1];
+  var mi = m[2] === undefined ? null : +m[2];
+  var sec = m[3] === undefined ? null : +m[3];
+  var micro = m[4] === undefined ? 0 : parseInt((m[4] + "000000").slice(0, 6), 10);
+  var rest = m[5];
+  if (mi === null && sec === null && m[4] === undefined && rest !== "" &&
+      !/^[+-]/.test(rest) && rest !== "Z" && rest !== "z") {
+    // Basic-format time: HH, HHMM or HHMMSS, then fraction or offset.
+    var bm = /^(\d{2})(\d{2})?(\d{2})?(?:[.,](\d+))?(.*)$/.exec(t);
+    if (!bm) return null;
+    h = +bm[1];
+    mi = bm[2] === undefined ? 0 : +bm[2];
+    sec = bm[3] === undefined ? 0 : +bm[3];
+    micro = bm[4] === undefined ? 0 : parseInt((bm[4] + "000000").slice(0, 6), 10);
+    rest = bm[5];
+  }
+  if (mi === null) mi = 0;
+  if (sec === null) sec = 0;
+  var offsetSec = parseIsoOffset(rest);
+  if (offsetSec === null) return null;
+  if (h > 23 || mi > 59 || sec > 59) return null;
+  return { h: h, mi: mi, s: sec, micro: micro, offsetSec: offsetSec };
+}
+function isoParse(s) {
+  // Mirrors datetime.fromisoformat on Python 3.11 and newer.
+  var m, y, mo, d, rest;
+  if ((m = /^(\d{4})-W(\d{2})-(\d)/.exec(s))) {
+    var wy = +m[1], wk = +m[2], wd = +m[3];
+    if (wk < 1 || wk > isoWeeksInYear(wy) || wd < 1 || wd > 7) return null;
+    var c = civilFromDays(isoWeek1Monday(wy) + (wk - 1) * 7 + (wd - 1));
+    y = c.y; mo = c.mo; d = c.d;
+    rest = s.slice(m[0].length);
+  } else if ((m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (!validDate(y, mo, d)) return null;
+    rest = s.slice(m[0].length);
+  } else if ((m = /^(\d{4})(\d{2})(\d{2})/.exec(s))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (!validDate(y, mo, d)) return null;
+    rest = s.slice(m[0].length);
+  } else return null;
+  if (rest === "") return makeTs(y, mo, d, 0, 0, 0, 0, 0);
+  var tm = parseIsoTime(rest.slice(1));
+  if (!tm) return null;
+  return makeTs(y, mo, d, tm.h, tm.mi, tm.s, tm.micro, tm.offsetSec);
+}
+var STRPTIME = [
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{1,2}):(\d{1,2})$/, kind: "ymd", time: "hms" },
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{1,2}):(\d{1,2})$/, kind: "ymd", time: "hms" },
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{1,2})$/, kind: "ymd", time: "hm" },
+  { re: /^(\d{4})-(\d{1,2})-(\d{1,2})$/, kind: "ymd", time: "" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{1,2})$/, kind: "dmy", time: "hm" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{1,2})$/, kind: "mdy", time: "hm" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, kind: "dmy", time: "" },
+  { re: /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/, kind: "mdy", time: "" }
+];
+function tryStrptime(t, spec) {
+  var m = spec.re.exec(t);
+  if (!m) return null;
+  var y, mo, d, h = 0, mi = 0, s = 0;
+  if (spec.kind === "ymd") { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else if (spec.kind === "dmy") { d = +m[1]; mo = +m[2]; y = +m[3]; }
+  else { mo = +m[1]; d = +m[2]; y = +m[3]; }
+  if (spec.time === "hms") { h = +m[4]; mi = +m[5]; s = +m[6]; }
+  else if (spec.time === "hm") { h = +m[4]; mi = +m[5]; }
+  if (!validDate(y, mo, d)) return null;
+  if (h > 23 || mi > 59 || s > 59) return null;
+  return makeTs(y, mo, d, h, mi, s, 0, 0);
+}
+function parseTimestamp(text) {
+  if (text === null || text === undefined) return null;
+  var t = pyStrip(String(text));
+  if (!t) return null;
+  var cand = t;
+  if (/[Zz]$/.test(cand)) cand = cand.slice(0, -1) + "+00:00";
+  var parsed = isoParse(cand);
+  if (parsed) return parsed;
+  for (var i = 0; i < STRPTIME.length; i++) {
+    parsed = tryStrptime(cand, STRPTIME[i]);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+function parseCount(text) {
+  // Returns {value: BigInt or null, valid: bool}, mirroring parse_count.
+  if (text === null || text === undefined) return { value: null, valid: true };
+  var t = pyStrip(String(text)).split(",").join("");
+  if (t === "") return { value: null, valid: true };
+  var m = /^([+-]?)([0-9](?:_?[0-9])*)$/.exec(t);
+  if (!m) return { value: null, valid: false };
+  var v = BigInt(m[2].replace(/_/g, ""));
+  if (m[1] === "-") v = -v;
+  if (v < 0n) return { value: null, valid: false };
+  return { value: v, valid: true };
+}
+function parseSemicolonList(text) {
+  if (text === null || text === undefined) return [];
+  return String(text).split(";").map(function (item) { return pyStrip(item); })
+    .filter(function (item) { return item !== ""; });
+}
+function normalizeOrgName(text) {
+  if (text === null || text === undefined) return "";
+  var lowered = pyStrip(String(text)).toLowerCase();
+  var cleaned = "";
+  for (const ch of lowered) {
+    if (/[\p{L}\p{N}]/u.test(ch)) cleaned += ch;
+  }
+  if (cleaned) return cleaned;
+  return lowered;
+}
+function normalizeDomain(text) {
+  if (text === null || text === undefined) return "";
+  var cleaned = pyStrip(String(text)).toLowerCase();
+  if (cleaned.startsWith("www.")) cleaned = cleaned.slice(4);
+  return cleaned.replace(/\.+$/, "");
+}
+function parseDomains(text) {
+  if (text === null || text === undefined) return [];
+  return String(text).split(";").map(function (item) { return normalizeDomain(item); })
+    .filter(function (item) { return item !== ""; });
+}
+function emailDomain(email) {
+  if (email === null || email === undefined) return null;
+  var cleaned = pyStrip(String(email));
+  var at = cleaned.lastIndexOf("@");
+  if (at < 0) return null;
+  var local = cleaned.slice(0, at), domain = cleaned.slice(at + 1);
+  if (!local || !domain) return null;
+  return normalizeDomain(domain);
+}
+function Finding(org, check, severity, message, line) {
+  return { organization: org, check: check, severity: severity, message: message, line: line };
+}
+function findingStr(f) {
+  return f.severity.toUpperCase() + " [" + f.check + "] " + f.organization + ": " + f.message;
+}
+function readHeader(allRows, source) {
+  if (!allRows.length) {
+    throw new Error(source + " is empty, no header row found");
+  }
+  var header = allRows[0].map(function (name) { return pyStrip(name); });
+  if (header.length) header[0] = header[0].replace(/^\uFEFF+/, "");
+  return header;
+}
+function findColumn(header, aliases) {
+  for (var i = 0; i < aliases.length; i++) {
+    if (header.indexOf(aliases[i]) >= 0) return aliases[i];
+  }
+  return null;
+}
+function rowCells(header, raw) {
+  var cells = new Map();
+  for (var j = 0; j < header.length; j++) cells.set(header[j], pyStrip(raw[j]));
+  return cells;
+}
+function cellOf(cells, column) {
+  if (column === null) return "";
+  return cells.has(column) ? cells.get(column) : "";
+}
+function isBlankRow(raw) {
+  return raw.length === 0 || raw.every(function (c) { return pyStrip(c) === ""; });
+}
+function parseOrganizations(text, asOf) {
+  var allRows = parseCsvRows(text);
+  var header = readHeader(allRows, "<text>");
+  var idCol = findColumn(header, ["org_id", "organization_id", "id"]);
+  if (idCol === null) {
+    throw new Error("<text> has no org_id column (header is: " + header.join(", ") + ")");
+  }
+  var nameCol = findColumn(header, ["org_name", "organization_name", "name", "title"]);
+  var domainCol = findColumn(header, ["domain", "domains"]);
+  var externalCol = findColumn(header, ["external_id", "externalid"]);
+  var userCountCol = findColumn(header, ["user_count", "users_count", "users", "user_total"]);
+  var ticketCountCol = findColumn(header, ["ticket_count", "tickets_count", "tickets", "ticket_total"]);
+  var groupCol = findColumn(header, ["group", "org_group"]);
+  var notesCol = findColumn(header, ["notes", "note"]);
+  var tagsCol = findColumn(header, ["tags", "tag"]);
+  var lastTicketCol = findColumn(header, ["last_ticket_date", "last_ticket", "last_ticket_at"]);
+  var createdCol = findColumn(header, ["created_at", "created", "created_date"]);
+  var updatedCol = findColumn(header, ["updated_at", "updated", "updated_date"]);
+  var findings = [], orgs = [], seenIds = new Set();
+  for (var idx = 1; idx < allRows.length; idx++) {
+    var raw = allRows[idx], lineNumber = idx + 1;
+    if (isBlankRow(raw)) continue;
+    if (raw.length !== header.length) {
+      findings.push(Finding("row " + lineNumber, "malformed-row", "error",
+        "row has " + raw.length + " fields but the header has " + header.length +
+        ", so the row was skipped", lineNumber));
+      continue;
+    }
+    var cells = rowCells(header, raw);
+    var idCell = cellOf(cells, idCol);
+    var orgId = idCell || "row " + lineNumber;
+    var name = cellOf(cells, nameCol);
+    if (!name) {
+      findings.push(Finding(orgId, "empty-name", "error",
+        "row has no organization name, so the row was skipped", lineNumber));
+      continue;
+    }
+    if (idCell && seenIds.has(idCell)) {
+      findings.push(Finding(orgId, "duplicate-organization-id", "error",
+        "organization id appears more than once in the export, so the organization was exported twice",
+        lineNumber));
+    } else if (idCell) {
+      seenIds.add(idCell);
+    }
+    var userCount = null, ticketCount = null;
+    if (userCountCol !== null) {
+      var pc = parseCount(cellOf(cells, userCountCol));
+      userCount = pc.value;
+      if (!pc.valid) {
+        findings.push(Finding(orgId, "invalid-count", "error",
+          "user_count " + pyRepr(cellOf(cells, userCountCol)) +
+          " is not a valid non-negative whole number", lineNumber));
+      }
+    }
+    if (ticketCountCol !== null) {
+      var pt = parseCount(cellOf(cells, ticketCountCol));
+      ticketCount = pt.value;
+      if (!pt.valid) {
+        findings.push(Finding(orgId, "invalid-count", "error",
+          "ticket_count " + pyRepr(cellOf(cells, ticketCountCol)) +
+          " is not a valid non-negative whole number", lineNumber));
+      }
+    }
+    var record = {
+      id: orgId, name: name,
+      domains: parseDomains(cellOf(cells, domainCol)),
+      domainRaw: cellOf(cells, domainCol),
+      externalId: cellOf(cells, externalCol),
+      userCount: userCount, ticketCount: ticketCount,
+      group: cellOf(cells, groupCol),
+      notes: cellOf(cells, notesCol),
+      tags: parseSemicolonList(cellOf(cells, tagsCol)),
+      hasGroupColumn: groupCol !== null,
+      hasExternalIdColumn: externalCol !== null,
+      lastTicketDate: null, createdAt: null, updatedAt: null,
+      lastTicketBlank: false,
+      hasLastTicketColumn: lastTicketCol !== null,
+      line: lineNumber
+    };
+    var tsSpecs = [
+      [lastTicketCol, "lastTicketDate", "last_ticket_date"],
+      [createdCol, "createdAt", "created_at"],
+      [updatedCol, "updatedAt", "updated_at"]
+    ];
+    for (var si = 0; si < tsSpecs.length; si++) {
+      var col = tsSpecs[si][0], key = tsSpecs[si][1], label = tsSpecs[si][2];
+      if (col === null) continue;
+      var rawVal = cellOf(cells, col);
+      if (!rawVal) {
+        if (key === "lastTicketDate") record.lastTicketBlank = true;
+        continue;
+      }
+      var parsed = parseTimestamp(rawVal);
+      if (parsed === null) {
+        findings.push(Finding(orgId, "invalid-timestamp", "error",
+          label + " " + pyRepr(rawVal) + " is not a readable date", lineNumber));
+      } else {
+        record[key] = parsed;
+        if (parsed.micro > asOf.micro) {
+          findings.push(Finding(orgId, "future-timestamp", "error",
+            label + " " + fmtDateTime(parsed) + " is after the as-of date " +
+            fmtDateTime(asOf), lineNumber));
+        }
+      }
+    }
+    orgs.push(record);
+  }
+  return { orgs: orgs, findings: findings };
+}
+function parseUsers(text) {
+  var allRows = parseCsvRows(text);
+  var header = readHeader(allRows, "users.csv");
+  var idCol = findColumn(header, ["user_id", "user", "id"]);
+  var emailCol = findColumn(header, ["email", "email_address"]);
+  var orgCol = findColumn(header, ["org_id", "organization_id", "organization"]);
+  if (emailCol === null) {
+    throw new Error("users.csv has no email column (header is: " + header.join(", ") + ")");
+  }
+  if (orgCol === null) {
+    throw new Error("users.csv has no org_id column (header is: " + header.join(", ") + ")");
+  }
+  var users = [], findings = [];
+  for (var idx = 1; idx < allRows.length; idx++) {
+    var raw = allRows[idx], lineNumber = idx + 1;
+    if (isBlankRow(raw)) continue;
+    if (raw.length !== header.length) {
+      findings.push(Finding("users", "malformed-row", "error",
+        "users file row " + lineNumber + " has " + raw.length +
+        " fields but the header has " + header.length +
+        ", so the row was skipped", null));
+      continue;
+    }
+    var cells = rowCells(header, raw);
+    var userId = idCol !== null ? cellOf(cells, idCol) : "row " + lineNumber;
+    var email = cellOf(cells, emailCol);
+    var orgId = cellOf(cells, orgCol);
+    var domain = emailDomain(email);
+    if (!email || domain === null) {
+      findings.push(Finding("users", "invalid-email", "error",
+        "user " + userId + " has email " + pyRepr(email) +
+        ", which has no usable domain, so the user was skipped", null));
+      continue;
+    }
+    if (!orgId) {
+      findings.push(Finding("users", "unknown-organization", "error",
+        "user " + userId + " has no organization id, so the user cannot be matched to an organization",
+        null));
+      continue;
+    }
+    users.push({ id: userId, email: email, orgId: orgId, domain: domain, line: lineNumber });
+  }
+  return { users: users, findings: findings };
+}
+var MERGE_CEILING = 10000n;
+function isIdle(org, asOf, idleDays) {
+  if (org.lastTicketDate === null) return false;
+  return daysBetween(asOf, org.lastTicketDate) > idleDays;
+}
+function isStale(org, asOf, staleDays) {
+  if (org.updatedAt === null) return false;
+  return daysBetween(asOf, org.updatedAt) > staleDays;
+}
+function audit(orgs, asOf, idleDays, staleDays, users) {
+  var findings = [];
+  orgs.forEach(function (org) {
+    var orgId = org.id, line = org.line;
+    if (org.userCount === 0n) {
+      findings.push(Finding(orgId, "zero-users", "error",
+        "organization has 0 users, so no one belongs to it", line));
+    }
+    if (org.ticketCount === 0n) {
+      findings.push(Finding(orgId, "zero-tickets", "error",
+        "organization has 0 tickets, so it has never been used for support", line));
+    }
+    if (org.userCount !== null && org.userCount > 0n) {
+      if (org.hasLastTicketColumn && org.lastTicketBlank) {
+        findings.push(Finding(orgId, "never-ticketed", "warning",
+          "organization has users but no last ticket date, so it may never have received a ticket", line));
+      } else if (org.ticketCount !== 0n && isIdle(org, asOf, idleDays)) {
+        findings.push(Finding(orgId, "idle-organization", "warning",
+          "organization had its last ticket " + fmtDate(org.lastTicketDate) +
+          ", more than " + idleDays + " days before the audit date", line));
+      }
+    }
+    if (!org.domains.length) {
+      if (org.userCount !== 0n) {
+        findings.push(Finding(orgId, "no-domain", "warning",
+          "organization has no domain, so routing and domain-based reports skip it", line));
+      }
+    }
+    if (org.hasExternalIdColumn && !org.externalId) {
+      findings.push(Finding(orgId, "no-external-id", "warning",
+        "organization has no external id, so it cannot be matched to a record in another system", line));
+    }
+    if (!org.notes && !org.tags.length) {
+      findings.push(Finding(orgId, "no-notes-and-tags", "warning",
+        "organization has no notes and no tags, so there is nothing saying what it is for", line));
+    }
+    if (org.hasGroupColumn && !org.group) {
+      findings.push(Finding(orgId, "no-group", "warning",
+        "organization has no group assigned, so no team owns it", line));
+    }
+    if (isStale(org, asOf, staleDays)) {
+      findings.push(Finding(orgId, "stale-organization", "warning",
+        "organization was last updated " + fmtDate(org.updatedAt) +
+        ", more than " + staleDays + " days before the audit date", line));
+    }
+    var exceeded = [];
+    if (org.ticketCount !== null && org.ticketCount > MERGE_CEILING) {
+      exceeded.push(org.ticketCount.toString() + " tickets");
+    }
+    if (org.userCount !== null && org.userCount > MERGE_CEILING) {
+      exceeded.push(org.userCount.toString() + " users");
+    }
+    if (exceeded.length) {
+      findings.push(Finding(orgId, "merge-ceiling", "warning",
+        "organization has " + exceeded.join(" and ") +
+        ", above the 10000 merge ceiling, so it can no longer be merged away", line));
+    }
+  });
+  function grouped(keyFn) {
+    var map = new Map();
+    orgs.forEach(function (org) {
+      keyFn(org).forEach(function (key) {
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(org);
+      });
+    });
+    return map;
+  }
+  var byName = grouped(function (org) { return [normalizeOrgName(org.name)]; });
+  Array.from(byName.keys()).sort(cmpPyStr).forEach(function (key) {
+    var duplicates = byName.get(key);
+    if (duplicates.length < 2) return;
+    var first = duplicates[0];
+    duplicates.slice(1).forEach(function (org) {
+      findings.push(Finding(org.id, "duplicate-organization-name", "error",
+        "organization name " + pyRepr(org.name) + " duplicates organization " + first.id +
+        ", so the two organizations are the same organization under two names", org.line));
+    });
+  });
+  var byDomain = grouped(function (org) { return org.domains; });
+  Array.from(byDomain.keys()).sort(cmpPyStr).forEach(function (domain) {
+    var sharing = byDomain.get(domain);
+    if (sharing.length < 2) return;
+    var first = sharing[0];
+    sharing.slice(1).forEach(function (org) {
+      findings.push(Finding(org.id, "duplicate-domain", "error",
+        "domain " + pyRepr(domain) + " is also used by organization " + first.id +
+        ", so two organizations claim the same domain", org.line));
+    });
+  });
+  var byExternal = grouped(function (org) { return org.externalId ? [org.externalId] : []; });
+  Array.from(byExternal.keys()).sort(cmpPyStr).forEach(function (externalId) {
+    var sharing = byExternal.get(externalId);
+    if (sharing.length < 2) return;
+    var first = sharing[0];
+    sharing.slice(1).forEach(function (org) {
+      findings.push(Finding(org.id, "duplicate-external-id", "error",
+        "external id " + pyRepr(externalId) + " is also used by organization " + first.id +
+        ", so two organizations claim the same external record", org.line));
+    });
+  });
+  if (users !== null) {
+    var byId = new Map();
+    orgs.forEach(function (org) { if (!byId.has(org.id)) byId.set(org.id, org); });
+    users.forEach(function (user) {
+      var org = byId.has(user.orgId) ? byId.get(user.orgId) : null;
+      if (org === null) {
+        findings.push(Finding(user.orgId, "unknown-organization", "error",
+          "user " + user.id + " (" + user.email + ") belongs to organization " + user.orgId +
+          ", which is not in the export, so the user is filed under an organization that does not exist here",
+          null));
+        return;
+      }
+      if (!org.domains.length) return;
+      if (org.domains.indexOf(user.domain) < 0) {
+        findings.push(Finding(org.id, "email-domain-mismatch", "error",
+          "user " + user.id + " has email domain " + pyRepr(user.domain) +
+          ", which does not match organization domain " + org.domains.join(", ") +
+          ", so the user may belong to a different organization", org.line));
+      }
+    });
+  }
+  return findings;
+}
+function riskLevel(score) {
+  if (score >= 20) return "HIGH";
+  if (score >= 6) return "MEDIUM";
+  return "LOW";
+}
+function summarize(orgs, findings, users) {
+  function countCheck(name) {
+    return findings.filter(function (f) { return f.check === name; }).length;
+  }
+  var errors = findings.filter(function (f) { return f.severity === "error"; }).length;
+  var warnings = findings.length - errors;
+  var totalUsers = 0n, totalTickets = 0n;
+  orgs.forEach(function (org) {
+    if (org.userCount !== null) totalUsers += org.userCount;
+    if (org.ticketCount !== null) totalTickets += org.ticketCount;
+  });
+  var largest = null, busiest = null;
+  orgs.forEach(function (org) {
+    if (org.userCount !== null &&
+        (largest === null || org.userCount > largest.user_count)) {
+      largest = { organization: org.id, name: org.name, user_count: org.userCount };
+    }
+    if (org.ticketCount !== null &&
+        (busiest === null || org.ticketCount > busiest.ticket_count)) {
+      busiest = { organization: org.id, name: org.name, ticket_count: org.ticketCount };
+    }
+  });
+  var perOrg = orgs.map(function (org) {
+    var orgErrors = 0, orgWarnings = 0;
+    findings.forEach(function (f) {
+      if (f.line === org.line) {
+        if (f.severity === "error") orgErrors++;
+        else orgWarnings++;
+      }
+    });
+    var score = 10 * orgErrors + 3 * orgWarnings;
+    var lastTicket;
+    if (org.lastTicketDate !== null) lastTicket = fmtDate(org.lastTicketDate);
+    else if (org.hasLastTicketColumn) lastTicket = "never";
+    else lastTicket = "n/a";
+    return {
+      organization: org.id, name: org.name,
+      users: org.userCount, tickets: org.ticketCount,
+      last_ticket: lastTicket, errors: orgErrors, warnings: orgWarnings,
+      score: score, risk: riskLevel(score)
+    };
+  });
+  perOrg.sort(function (a, b) {
+    if (a.score !== b.score) return b.score - a.score;
+    return cmpPyStr(a.organization, b.organization);
+  });
+  return {
+    organizations: orgs.length,
+    findings: findings.length,
+    errors: errors,
+    warnings: warnings,
+    zero_users: countCheck("zero-users"),
+    zero_tickets: countCheck("zero-tickets"),
+    idle: countCheck("idle-organization"),
+    never_ticketed: countCheck("never-ticketed"),
+    duplicate_names: countCheck("duplicate-organization-name"),
+    duplicate_domains: countCheck("duplicate-domain"),
+    no_domain: countCheck("no-domain"),
+    no_external_id: countCheck("no-external-id"),
+    duplicate_external_ids: countCheck("duplicate-external-id"),
+    no_notes_and_tags: countCheck("no-notes-and-tags"),
+    no_group: countCheck("no-group"),
+    stale: countCheck("stale-organization"),
+    merge_ceiling: countCheck("merge-ceiling"),
+    domain_mismatch: countCheck("email-domain-mismatch"),
+    unknown_organizations: countCheck("unknown-organization"),
+    total_users: totalUsers,
+    total_tickets: totalTickets,
+    users_checked: users !== null ? users.length : null,
+    largest_organization: largest,
+    busiest_organization: busiest,
+    per_organization: perOrg
+  };
+}
+function renderText(findings, summary) {
+  var lines = findings.map(findingStr);
+  lines.push("");
+  lines.push("Organizations: " + summary.organizations + ", findings: " + summary.findings +
+    ", errors: " + summary.errors + ", warnings: " + summary.warnings);
+  lines.push("Zero users: " + summary.zero_users + ", zero tickets: " + summary.zero_tickets +
+    ", idle: " + summary.idle + ", never ticketed: " + summary.never_ticketed +
+    ", duplicate names: " + summary.duplicate_names + ", duplicate domains: " + summary.duplicate_domains +
+    ", no domain: " + summary.no_domain + ", no external id: " + summary.no_external_id +
+    ", duplicate external ids: " + summary.duplicate_external_ids +
+    ", no notes and tags: " + summary.no_notes_and_tags + ", no group: " + summary.no_group +
+    ", stale: " + summary.stale + ", merge ceiling: " + summary.merge_ceiling +
+    ", domain mismatch: " + summary.domain_mismatch +
+    ", unknown organizations: " + summary.unknown_organizations);
+  lines.push("");
+  lines.push("Per-organization health table (riskiest first):");
+  lines.push(padRightCp("org", 8) + " " + padRightCp("name", 24) + " " +
+    padLeftCp("users", 6) + " " + padLeftCp("tickets", 7) + " " +
+    padRightCp("last ticket", 10) + " " + padLeftCp("errors", 6) + " " +
+    padLeftCp("warnings", 8) + " " + padLeftCp("score", 5) + " " + padRightCp("risk", 6));
+  summary.per_organization.forEach(function (entry) {
+    var usersText = entry.users !== null ? entry.users.toString() : "-";
+    var ticketsText = entry.tickets !== null ? entry.tickets.toString() : "-";
+    lines.push(padRightCp(entry.organization, 8) + " " +
+      padRightCp(truncCp(entry.name, 24), 24) + " " +
+      padLeftCp(usersText, 6) + " " + padLeftCp(ticketsText, 7) + " " +
+      padRightCp(entry.last_ticket, 10) + " " +
+      padLeftCp(String(entry.errors), 6) + " " +
+      padLeftCp(String(entry.warnings), 8) + " " +
+      padLeftCp(String(entry.score), 5) + " " +
+      padRightCp(entry.risk, 6));
+  });
+  lines.push("");
+  lines.push("Organization summary:");
+  lines.push("Total users across organizations: " + summary.total_users.toString());
+  lines.push("Total tickets across organizations: " + summary.total_tickets.toString());
+  if (summary.users_checked !== null) {
+    lines.push("Users checked against organizations: " + summary.users_checked);
+  }
+  var largest = summary.largest_organization;
+  if (largest !== null) {
+    lines.push("Largest organization: " + largest.organization + " (" + largest.name +
+      ") with " + largest.user_count.toString() + " users");
+  }
+  var busiest = summary.busiest_organization;
+  if (busiest !== null) {
+    lines.push("Busiest organization: " + busiest.organization + " (" + busiest.name +
+      ") with " + busiest.ticket_count.toString() + " tickets");
+  }
+  if (summary.findings === 0) {
+    lines.push("");
+    lines.push("All organizations clean.");
+  }
+  return lines.join("\n") + "\n";
+}
+function pyJsonEscape(s) {
+  var out = '"';
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i), ch = s[i];
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (c < 0x20 || c > 0x7e) {
+      var hex = c.toString(16);
+      while (hex.length < 4) hex = "0" + hex;
+      out += "\\u" + hex;
+    } else out += ch;
+  }
+  return out + '"';
+}
+function pyJson(value, ind) {
+  var pad = " ".repeat(ind), pad2 = " ".repeat(ind + 2);
+  if (value === null) return "null";
+  if (value === true) return "true";
+  if (value === false) return "false";
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return pyJsonEscape(value);
+  if (Array.isArray(value)) {
+    if (!value.length) return "[]";
+    return "[\n" + value.map(function (item) {
+      return pad2 + pyJson(item, ind + 2);
+    }).join(",\n") + "\n" + pad + "]";
+  }
+  var keys = Object.keys(value);
+  if (!keys.length) return "{}";
+  return "{\n" + keys.map(function (k) {
+    return pad2 + pyJsonEscape(k) + ": " + pyJson(value[k], ind + 2);
+  }).join(",\n") + "\n" + pad + "}";
+}
+function renderJson(findings, summary) {
+  // Python builds dict(summary) and then sets report["findings"] to the
+  // findings list, so the "findings" key keeps its summary slot (second)
+  // and every other summary key follows in summary order.
+  var findingsList = findings.map(function (f) {
+    return { organization: f.organization, check: f.check, severity: f.severity, message: f.message };
+  });
+  var finalObj = {};
+  Object.keys(summary).forEach(function (k) {
+    finalObj[k] = k === "findings" ? findingsList : summary[k];
+  });
+  return pyJson(finalObj, 0) + "\n";
+}
+function parseIntOption(v, defNum, flagName) {
+  if (v === undefined || v === null || v === "") return defNum;
+  if (typeof v === "number") {
+    if (Number.isInteger(v)) return v;
+    throw new Error("argument " + flagName + ": invalid int value: " + pyRepr(String(v)));
+  }
+  var t = pyStrip(String(v));
+  if (/^[+-]?[0-9](?:_?[0-9])*$/.test(t)) {
+    return Number(t.replace(/_/g, ""));
+  }
+  throw new Error("argument " + flagName + ": invalid int value: " + pyRepr(String(v)));
+}
+window.runTool = function (csvText, options) {
+  options = options || {};
+  try {
+    var idleDays = parseIntOption(options.idleDays, 180, "--idle-days");
+    var staleDays = parseIntOption(options.staleDays, 365, "--stale-days");
+    if (idleDays < 0) return "ERROR: --idle-days must be at least 0\n";
+    if (staleDays < 0) return "ERROR: --stale-days must be at least 0\n";
+    var asOf;
+    if (options.asOf === undefined || options.asOf === null || String(options.asOf) === "") {
+      asOf = nowTs();
+    } else {
+      asOf = parseTimestamp(String(options.asOf));
+      if (asOf === null) {
+        return "ERROR: --as-of " + pyRepr(String(options.asOf)) + " is not a readable date\n";
+      }
+    }
+    var users = null, usersFindings = [];
+    if (options.usersText !== undefined && options.usersText !== null) {
+      var parsedUsers = parseUsers(String(options.usersText));
+      users = parsedUsers.users;
+      usersFindings = parsedUsers.findings;
+    }
+    var parsed = parseOrganizations(
+      csvText === undefined || csvText === null ? "" : String(csvText), asOf);
+    var findings = parsed.findings.concat(usersFindings).concat(
+      audit(parsed.orgs, asOf, idleDays, staleDays, users));
+    var summary = summarize(parsed.orgs, findings, users);
+    if (options.json) return renderJson(findings, summary);
+    return renderText(findings, summary);
+  } catch (e) {
+    return "ERROR: " + e.message + "\n";
+  }
+};
+</script>
+<script>
+var SAMPLE = "org_id,org_name,domain,external_id,user_count,ticket_count,group,notes,tags,created_at,updated_at,last_ticket_date\nO-101,Acme Corp,acme.com,EXT-101,12,48,Enterprise,Key account,vip;enterprise,2024-01-10,2026-12-01,2026-12-05\nO-102,Beta Retail,beta-retail.com,EXT-102,8,22,SMB,Retail chain,retail,2024-02-01,2026-11-28,2026-12-04\nO-103,Empty org,empty-org.com,EXT-103,0,0,Enterprise,No users at all,unused,2024-03-01,2026-12-01,2026-12-05\nO-104,No tickets org,notickets.com,EXT-104,5,0,SMB,Users but no tickets,,2024-03-01,2026-12-01,\nO-105,Idle org,idle-org.com,EXT-105,6,14,Enterprise,Old account no one opens,,2024-01-10,2026-12-01,2026-06-08\nO-106,acme-corp,acme-corp.com,EXT-106,3,9,SMB,Same name as Acme Corp with different separators,,2024-05-01,2026-12-01,2026-12-05\nO-107,Shared domain org,acme.com,EXT-107,4,11,SMB,Shares the Acme domain,,2024-05-01,2026-12-01,2026-12-05\nO-108,No domain org,,EXT-108,7,19,Enterprise,No domain set,,2024-06-01,2026-12-01,2026-12-05\nO-109,No external id,noext.com,,2,6,SMB,No external id set,,2024-06-01,2026-12-01,2026-12-05\nO-110,Duplicate external id,dupext.com,EXT-101,3,8,SMB,Shares the Acme external id,,2024-07-01,2026-12-01,2026-12-05\nO-111,Bare org,bare.com,EXT-111,2,5,SMB,,,2024-07-01,2026-12-01,2026-12-05\nO-112,Ungrouped org,ungrouped.com,EXT-112,2,4,,No group assigned,,2024-08-01,2026-12-01,2026-12-05\nO-113,Stale org,stale-org.com,EXT-113,2,6,SMB,Not updated in over a year,,2024-01-10,2025-06-01,2026-12-05\nO-114,Too big to merge,big-org.com,EXT-114,2,10001,Enterprise,Over the merge ceiling,,2024-01-10,2026-12-01,2026-12-05\nO-115,Bad count org,badcount.com,EXT-115,abc,4,SMB,User count is text,,2024-01-10,2026-12-01,2026-12-01\nO-116,Future date org,future.com,EXT-116,2,8,SMB,Last ticket is in the future,,2024-01-10,2026-12-01,2027-01-15\nO-117,Bad date org,baddate.com,EXT-117,2,8,SMB,Last ticket date is not a date,,2024-01-10,2026-12-01,not a date\nO-101,Acme Corp Copy,acme-copy.com,EXT-118,2,5,SMB,Same id as Acme Corp,,2024-06-01,2026-12-01,2026-12-05\nO-118,Short row,only three fields\nO-119,,noname.com,EXT-119,2,5,SMB,An organization with no name,,2024-06-01,2026-12-01,2026-12-05\nO-120,Boundary idle exactly 180,boundary180.com,EXT-120,2,6,SMB,Last ticket exactly 180 days ago,,2024-01-10,2026-12-01,2026-06-09\nO-121,Boundary idle 181 days,boundary181.com,EXT-121,2,6,SMB,Last ticket 181 days ago,,2024-01-10,2026-12-01,2026-06-08\nO-122,Boundary stale exactly 365,boundary365.com,EXT-122,2,6,SMB,Updated exactly 365 days ago,,2024-01-10,2025-12-06,2026-12-05\nO-123,Boundary stale 366 days,boundary366.com,EXT-123,2,6,SMB,Updated 366 days ago,,2024-01-10,2025-12-05,2026-12-05\nO-124,Boundary merge ceiling 10000,boundary10000.com,EXT-124,2,10000,Enterprise,Exactly at the merge ceiling,,2024-01-10,2026-12-01,2026-12-05\nO-125,Boundary users 1,one-user.com,EXT-125,1,3,SMB,Exactly one user,,2024-01-10,2026-12-01,2026-12-05\nO-126,Boundary merge users 10000,bigusers.com,EXT-126,10000,5,Enterprise,Exactly 10000 users,,2024-01-10,2026-12-01,2026-12-05\nO-127,Merge users 10001,toomanyusers.com,EXT-127,10001,5,Enterprise,10001 users,,2024-01-10,2026-12-01,2026-12-05\n";
+var USERS_SAMPLE = "user_id,email,org_id\nU-1,maya@acme.com,O-101\nU-2,omar@acme.com,O-101\nU-3,priya@beta-retail.com,O-102\nU-4,tom@other-domain.com,O-101\nU-5,sara@idle-org.com,O-105\nU-6,james@nowhere.com,O-999\nU-7,bad-email,O-101\nU-8,lena@acme.com,O-106\nU-9,chris@empty-org.com,O-103\n";
+var inputEl = document.getElementById("input");
+var usersEl = document.getElementById("users-input");
+var outEl = document.getElementById("out");
+var formatEl = document.getElementById("opt-format");
+var asOfEl = document.getElementById("opt-asof");
+var idleEl = document.getElementById("opt-idle");
+var staleEl = document.getElementById("opt-stale");
+var lastReport = "";
+function readFileInto(el, input) {
+  input.addEventListener("change", function (ev) {
+    var f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () { el.value = String(reader.result || ""); };
+    reader.readAsText(f);
+  });
+}
+readFileInto(inputEl, document.getElementById("file"));
+readFileInto(usersEl, document.getElementById("users-file"));
+function runNow() {
+  var options = {
+    idleDays: idleEl.value,
+    staleDays: staleEl.value,
+    asOf: asOfEl.value,
+    json: formatEl.value === "json",
+    usersText: usersEl.value === "" ? null : usersEl.value
+  };
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+}
+function loadSample() {
+  inputEl.value = SAMPLE;
+  usersEl.value = USERS_SAMPLE;
+  idleEl.value = "180";
+  staleEl.value = "365";
+  asOfEl.value = "2026-12-06";
+}
+document.getElementById("sample").addEventListener("click", function () {
+  loadSample();
+  runNow();
+});
+document.getElementById("run").addEventListener("click", runNow);
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = formatEl.value === "json" ? "zendesk-organization-report.json" : "zendesk-organization-report.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+loadSample();
+runNow();
+</script>
+</body>
+</html>
