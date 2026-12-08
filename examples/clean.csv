@@ -1,0 +1,6 @@
+org_id,org_name,domain,external_id,user_count,ticket_count,group,notes,tags,created_at,updated_at,last_ticket_date
+C-201,Acme Corp,acme.com,EXT-201,12,48,Enterprise,Key account,vip;enterprise,2024-01-10,2026-12-01,2026-12-05
+C-202,Beta Retail,beta-retail.com,EXT-202,8,22,SMB,Retail chain,retail,2024-02-01,2026-11-28,2026-12-04
+C-203,Gamma Support,gamma-support.com,EXT-203,5,14,Enterprise,Support vendor,support,2024-03-01,2026-12-01,2026-12-03
+C-204,Delta Logistics,delta-logistics.com,EXT-204,3,9,SMB,Freight partner,logistics,2024-04-01,2026-12-01,2026-12-05
+C-205,Epsilon Health,epsilon-health.com,EXT-205,2,7,SMB,Clinic chain,health,2024-01-20,2026-11-30,2026-12-02

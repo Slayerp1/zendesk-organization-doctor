@@ -1,0 +1,4 @@
+org_id,org_name,domain,external_id,user_count,ticket_count,group,notes,tags,created_at,updated_at,last_ticket_date
+W-301,Idle org,idle-org.com,EXT-301,2,4,SMB,No tickets for months,,2024-01-10,2026-05-01,2026-05-01
+W-302,No domain org,,EXT-302,2,6,SMB,No domain set,,2024-02-01,2026-12-01,2026-12-05
+W-303,Stale org,stale-org.com,EXT-303,2,5,SMB,Not updated in over a year,,2024-03-01,2025-06-01,2026-12-05

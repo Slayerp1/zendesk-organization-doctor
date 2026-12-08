@@ -1,0 +1,10 @@
+user_id,email,org_id
+U-1,maya@acme.com,O-101
+U-2,omar@acme.com,O-101
+U-3,priya@beta-retail.com,O-102
+U-4,tom@other-domain.com,O-101
+U-5,sara@idle-org.com,O-105
+U-6,james@nowhere.com,O-999
+U-7,bad-email,O-101
+U-8,lena@acme.com,O-106
+U-9,chris@empty-org.com,O-103
